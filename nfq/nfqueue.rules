@@ -1,0 +1,51 @@
+# nfqueue.rules — iptables rules for Suricata NFQ inline mode
+#
+# These rules redirect VPN tunnel traffic through Suricata's NFQUEUE.
+# install.sh applies them with iptables and persists them via netfilter-persistent.
+# This file is a human-readable reference and manual restore script.
+#
+# Scope: FORWARD chain only, keyed on the OpenVPN AS TUN interface (as0).
+#        Host-local traffic (INPUT/OUTPUT) is NOT queued.
+#
+# --queue-bypass: packets pass through if Suricata is not running (fail-open).
+#                 Remove this flag for fail-closed behaviour.
+#
+# Queue 0 must match the -q argument in the Suricata systemd drop-in.
+#
+# Manual apply (if needed):
+#   sudo bash nfq/nfqueue.rules
+#   sudo netfilter-persistent save
+
+IFACE="${OVPN_TUN_IF:-as0}"
+QUEUE="${NFQ_QUEUE:-0}"
+
+add() {
+    if ! iptables -C "$@" 2>/dev/null; then
+        iptables -A "$@"
+        echo "[+] Added: iptables -A $*"
+    else
+        echo "[=] Exists: iptables -A $*"
+    fi
+}
+
+# Traffic from VPN clients → internet (client-initiated: BT connections out)
+# OpenVPN AS creates per-client interfaces named as0t0, as0t1, etc.
+# The + wildcard matches any interface whose name begins with $IFACE.
+add FORWARD -i "${IFACE}+" -j NFQUEUE --queue-num "$QUEUE" --queue-bypass
+
+# Traffic from internet → VPN clients (return traffic + server-initiated flows;
+# needed so Suricata sees both directions for the app-layer state machine)
+add FORWARD -o "${IFACE}+" -j NFQUEUE --queue-num "$QUEUE" --queue-bypass
+
+# ── Notes ──────────────────────────────────────────────────────────────────────
+# To verify rules are in place:
+#   iptables -L FORWARD -n -v --line-numbers
+#
+# To remove all POC rules cleanly:
+#   iptables -D FORWARD -i as0+ -j NFQUEUE --queue-num 0 --queue-bypass
+#   iptables -D FORWARD -o as0+ -j NFQUEUE --queue-num 0 --queue-bypass
+#   netfilter-persistent save
+#
+# If you need multiple queues for performance (multi-core):
+#   Use --queue-balance 0:3 and start Suricata with -q 0 -q 1 -q 2 -q 3
+#   or use nfq load-balancing mode in suricata.yaml.
